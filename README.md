@@ -300,4 +300,4 @@ python3 -m py_compile logfilter.py analyze.py known_issues.py
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE)
