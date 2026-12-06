@@ -18,7 +18,7 @@ Stage 2, `analyze.py`, reads the report files and sends them, in chunks when nee
 - `analyze.py`: configuration and prompts, report parsing and chunking, Ollama requests and retries, and main processing.
 - `systemd/`: daily logfilter timer and the two services.
 - `known_issues.py`: configuration, analysis file parsing and candidate collection, file appends, questions, and main processing.
-- `tests/test_logfilter_*.py`, `tests/test_analyze.py`, `tests/test_known_issues.py`: synthetic unit and integration tests, also collected by pytest through `pytest.ini`. The logfilter tests are split by concern (`units`, `rules`, `runs`, `filtering`); their shared fixtures (`entry()`, the fake `journalctl`, `E2EBase`) are in `tests/logfilter_support.py`.
+- `tests/test_logfilter_*.py`, `tests/test_analyze_*.py`, `tests/test_known_issues.py`: synthetic unit and integration tests, also collected by pytest through `pytest.ini`. The logfilter tests are split by concern (`units`, `rules`, `runs`, `filtering`); their shared fixtures (`entry()`, the fake `journalctl`, `E2EBase`) are in `tests/logfilter_support.py`. The analyze tests are split the same way (`reports`, `ollama`, `main`, `failures`); their shared fixtures (synthetic reports and replies, `FakeServerMixin`, `MainBase`) are in `tests/analyze_support.py`.
 - `pyproject.toml`: Ruff and coverage settings. `requirements-dev.txt` and `requirements-dev.lock`: development tools and their hashed lock. `.github/` and `sonar-project.properties`: CI and dependency updates.
 
 ## CLI
@@ -134,7 +134,7 @@ Journal-derived text (`<source>`, `<normalized_template>`, `<sample_message>`) m
 
 Do not run the script against real journals, and do not create or modify anything under `/var/lib/logfilter/`.
 
-Automated tests live in `tests/` (`test_logfilter_*.py`, `test_analyze.py`, `test_known_issues.py`, standard library `unittest`, synthetic data only). Run them from the repository root after every change, and add or update tests along with any behavior change:
+Automated tests live in `tests/` (`test_logfilter_*.py`, `test_analyze_*.py`, `test_known_issues.py`, standard library `unittest`, synthetic data only). Run them from the repository root after every change, and add or update tests along with any behavior change:
 
 ```
 python3 -m unittest discover -s tests -v
