@@ -355,8 +355,10 @@ def classify(ident, msg, prio):
     return rules, "selected"
 
 
-def add_entry(patterns, entry, ident, msg, prio, ts, rules):
-    source = source_of(entry, ident)
+def add_entry(patterns, entry, fields, rules):
+    """Add a selected entry, with its entry_fields(), to its pattern."""
+    msg, prio, ts = fields["msg"], fields["prio"], fields["ts"]
+    source = source_of(entry, fields["ident"])
     template, ips = normalize(msg)
     key = hashlib.sha1(f"{source}\0{template}".encode(), usedforsecurity=False).hexdigest()[:16]
     p = patterns.get(key)
@@ -388,30 +390,48 @@ def entry_ts(entry):
         return 0
 
 
-def read_entry(stats, line):
-    """Count one journalctl JSON line and add it to the patterns if it is selected."""
+def entry_fields(entry):
+    """The fields that filtering and patterns use: ident, msg, prio and ts."""
+    return {
+        "ident": text(entry.get("SYSLOG_IDENTIFIER")) or text(entry.get("_COMM")) or "",
+        "msg": text(entry.get("MESSAGE")) or "",
+        "prio": entry_priority(entry),
+        "ts": entry_ts(entry),
+    }
+
+
+def parse_line(line):
+    """The entry of one journalctl JSON line, or None if the line is not a JSON object."""
     try:
         entry = json.loads(line)
     except json.JSONDecodeError:
-        return
-    if not isinstance(entry, dict):
-        return
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def count_entry(stats, entry, fields):
+    """Update the totals, priority counts, time range and last cursor for every entry read."""
     stats["total"] += 1
     stats["last_cursor"] = text(entry.get("__CURSOR")) or stats["last_cursor"]
     # min and max, not first and last: the clock can step back, for example at boot on a host without an RTC
-    ts = entry_ts(entry)
+    ts = fields["ts"]
     stats["first_ts"] = ts if stats["first_ts"] is None else min(stats["first_ts"], ts)
     stats["last_ts"] = ts if stats["last_ts"] is None else max(stats["last_ts"], ts)
-    prio = entry_priority(entry)
-    stats["by_prio"][prio] += 1
+    stats["by_prio"][fields["prio"]] += 1
 
-    msg = text(entry.get("MESSAGE")) or ""
-    ident = text(entry.get("SYSLOG_IDENTIFIER")) or text(entry.get("_COMM")) or ""
-    rules, verdict = classify(ident, msg, prio)
+
+def read_entry(stats, line):
+    """Count one journalctl JSON line and add it to the patterns if it is selected."""
+    entry = parse_line(line)
+    if entry is None:
+        return
+    fields = entry_fields(entry)
+    count_entry(stats, entry, fields)
+    rules, verdict = classify(fields["ident"], fields["msg"], fields["prio"])
     if verdict == "noise":
         stats["noise"] += 1
     elif verdict == "selected":
-        add_entry(stats["patterns"], entry, ident, msg, prio, ts, rules)
+        add_entry(stats["patterns"], entry, fields, rules)
 
 
 def read_journal(cmd):
@@ -460,8 +480,8 @@ def pattern_lines(key, p, new_keys):
     return lines
 
 
-def render_report(host, mode, stats, seen, new_keys):
-    """Return the full report text, footer included."""
+def header_lines(host, mode, stats, new_count):
+    """The report header lines up to the selection counts."""
     patterns = stats["patterns"]
     selected = sum(p["count"] for p in patterns.values())
     rule_count = sum(1 for p in patterns.values() if p["rules"])
@@ -471,31 +491,38 @@ def render_report(host, mode, stats, seen, new_keys):
         range_line = "range: no entries"
     by_prio = stats["by_prio"]
     prio_text = " ".join(f"{PRIO_NAMES[i]}={by_prio[i]}" for i in range(8) if by_prio[i])
-    out = [
+    return [
         f"=== {host} ===",
         f"mode: {mode}",
         range_line,
         f"entries read: {stats['total']}  ({prio_text or 'none'})",
         f"dropped as noise: {stats['noise']}",
-        f"selected: {selected} entries in {len(patterns)} patterns ({rule_count} with rule matches, {len(new_keys)} new)",
+        f"selected: {selected} entries in {len(patterns)} patterns ({rule_count} with rule matches, {new_count} new)",
     ]
+
+
+def render_report(host, mode, stats, seen):
+    """Return the full report text, footer included. Patterns whose keys are not in seen are new."""
+    patterns = stats["patterns"]
+    new = {k for k in patterns if k not in seen}  # a set: sort_key and pattern_lines check it for every pattern
+    out = header_lines(host, mode, stats, len(new))
     if not seen:
         out.append("note: no saved patterns for this host yet, so every pattern is marked new")
     out.append("")
-    new = set(new_keys)  # checked once per pattern in each of two passes: a list would make this quadratic
     for k, p in sorted(patterns.items(), key=lambda item: sort_key(*item, new)):
         out.extend(pattern_lines(k, p, new))
     report = "\n".join(out)
     return f"{report}\nreport size: {len(report)} characters\n"
 
 
-def save_state(seen, new_keys, seen_path, cursor_path, last_cursor):
+def save_state(seen, stats, seen_path, cursor_path):
+    """Save seen with the new pattern keys added (first seen now), and the last cursor read."""
     now = datetime.now().astimezone().isoformat(timespec="seconds")
-    for k in new_keys:
-        seen[k] = now
+    for k in stats["patterns"]:
+        seen.setdefault(k, now)
     write_atomic(seen_path, json.dumps(seen, indent=0))
-    if last_cursor:
-        write_atomic(cursor_path, last_cursor)
+    if stats["last_cursor"]:
+        write_atomic(cursor_path, stats["last_cursor"])
 
 
 def process_host(host, since, state_dir, report_dir):
@@ -507,9 +534,8 @@ def process_host(host, since, state_dir, report_dir):
     cmd, mode = journal_command(host, since, None if preview else read_file(cursor_path))
     seen = load_seen(seen_path)
     stats = read_journal(cmd)
-    new_keys = [k for k in stats["patterns"] if k not in seen]
 
-    full = render_report(host, mode, stats, seen, new_keys)
+    full = render_report(host, mode, stats, seen)
     if report_dir:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         # Never replace a report: one from the same second may hold entries the saved cursor has passed.
@@ -519,7 +545,7 @@ def process_host(host, since, state_dir, report_dir):
 
     # Save state in normal mode only, after the report was produced.
     if not preview:
-        save_state(seen, new_keys, seen_path, cursor_path, stats["last_cursor"])
+        save_state(seen, stats, seen_path, cursor_path)
 
 
 def main():

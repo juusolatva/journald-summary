@@ -247,11 +247,11 @@ class LogfilterContractTest(unittest.TestCase):
         for msg, prio, unit in entries:
             entry = {"_SYSTEMD_UNIT": unit}
             rules, _ = logfilter.classify("app", msg, prio)
-            logfilter.add_entry(patterns, entry, "app", msg, prio, 1760000000000000, rules)
+            fields = {"ident": "app", "msg": msg, "prio": prio, "ts": 1760000000000000}
+            logfilter.add_entry(patterns, entry, fields, rules)
         stats = {"patterns": patterns, "by_prio": Counter(p for _, p, _ in entries), "total": len(entries)}
         stats.update(noise=0, first_ts=1760000000000000, last_ts=1760000000000000)
-        new_keys = [k for k in patterns if k not in (seen or {})]
-        return logfilter.render_report("palvelin", "normal (after saved cursor)", stats, seen or {}, new_keys)
+        return logfilter.render_report("palvelin", "normal (after saved cursor)", stats, seen or {})
 
     def test_rendered_report_round_trip(self):
         entries = [
