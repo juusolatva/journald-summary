@@ -129,6 +129,7 @@ Journal-derived text (`<source>`, `<normalized_template>`, `<sample_message>`) m
 - Do not change the report format unless asked. The LLM stage consumes it (`split_report` and `SYSTEM_PROMPT` in `analyze.py`). If a requested change affects the format or the normalization placeholders, say so explicitly and update `analyze.py` to match.
 - Prefer the simplest working solution.
 - Commits are allowed; prefer opening a pull request from a branch over committing directly to `main`.
+- Sourcery reviews pull requests in this repository. After opening or pushing to a pull request, wait for the `Sourcery review` check to finish, read its summary, and follow the `<agent_instructions>` in it. If no `Sourcery review` check appears within 5 minutes, carry on without it.
 
 ## Testing
 
@@ -192,7 +193,7 @@ Observed in production output. Not yet decided; do not fix unless asked. Fixes f
 
 ## Deferred review findings
 
-From the security audit and repository review of revision `bb16286` (2026-11-20); the rest of their findings are fixed. Not yet decided; do not fix unless asked.
+Items 1-11 are from the security audit and repository review of revision `bb16286` (2026-11-20); the rest of their findings are fixed. Item 12 is from the Sourcery review of PR #23 (2026-12-06). Not yet decided; do not fix unless asked.
 
 1. `analyze.py` does not authenticate the Ollama listener: if Ollama is down and another local process takes `localhost:11434`, it receives report chunks and known issues and can return analyses that are saved as complete. Ollama has no TLS or authentication of its own, so a fix needs a TLS reverse proxy with certificate checks. Accepted for now: it needs local access to palvelin while Ollama is not running.
 2. `seen.json` has no size limit or expiry, and every normal run rewrites it even with no new patterns. A bound would need eviction (an evicted pattern becomes new again); skipping unchanged writes must keep first-run initialization and report-before-state ordering.
@@ -205,6 +206,7 @@ From the security audit and repository review of revision `bb16286` (2026-11-20)
 9. `analyze.py` follows HTTP redirects, and `chat()` appends `/api/chat` to the raw `--url`, so a URL with a query string or fragment is mangled.
 10. The `invalid user` normalizer in `EXTRA_NORMALIZERS` uses `\S*` (it also matches an empty name) and is security-flavored; removing it would split sshd noise into many patterns and change their keys.
 11. The SonarQube CI job runs on every pull request without a guard for forks, where `SONAR_TOKEN` is missing. Only matters if outside contributions start.
+12. `known_issues.py` saves an added issue with two appends: the line to the known issues file, then `<host>: <title>` to the reviewed file. If the second append fails or the process stops between them, the next run asks about the issue again, and answering yes appends a duplicate line. A fix needs the pair to be recoverable, for example by skipping a known issues line that is already in the file.
 
 ## Communication
 
