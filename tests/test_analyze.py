@@ -709,9 +709,9 @@ class ChatRetryTest(FakeServerMixin, unittest.TestCase):
 
     def test_raises_last_error(self):
         self.start_server(non_json(), length(), schema_invalid())
-        err = io.StringIO()
+        err, server = io.StringIO(), llm(self.url)
         with contextlib.redirect_stderr(err), self.assertRaises(ValueError) as cm:
-            analyze.chat_retry("lbl", llm(self.url), "u")
+            analyze.chat_retry("lbl", server, "u")
         self.assertIn("schema", str(cm.exception))
         self.assertEqual(len(self.requests), 3)
         self.assertEqual(len(err.getvalue().splitlines()), 3)
@@ -719,26 +719,28 @@ class ChatRetryTest(FakeServerMixin, unittest.TestCase):
 
     def test_uses_retry_delays(self):
         self.start_server(non_json())
+        server = llm(self.url)
         with (
             mock.patch.object(analyze, "RETRY_DELAYS", [7, 9]),
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaises(ValueError),
         ):
-            analyze.chat_retry("lbl", llm(self.url), "u")
+            analyze.chat_retry("lbl", server, "u")
         self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [0, 7, 9])
 
     def test_context_full_not_retried(self):
         self.start_server(context_full(), ok())
+        server = llm(self.url)
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(analyze.ContextFullError):
-            analyze.chat_retry("lbl", llm(self.url), "u")
+            analyze.chat_retry("lbl", server, "u")
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.sleep.call_count, 1)  # only the initial 0 s wait
         self.assertIn("lbl: attempt 1 failed: context window full", err.getvalue())
 
     def test_unreachable_raises_oserror(self):
-        url = closed_port_url()
+        server = llm(closed_port_url())
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(OSError):
-            analyze.chat_retry("lbl", llm(url), "u")
+            analyze.chat_retry("lbl", server, "u")
         self.assertEqual(len(err.getvalue().splitlines()), 3)
 
 
