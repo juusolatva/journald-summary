@@ -266,7 +266,7 @@ class ReportDirTest(E2EBase):
 
         self.set_entries([entry(1, "a warning", prio=4)])
         args = ("palvelin", None, self.state, self.reports)
-        with mock.patch.dict(os.environ, PATH=self.env["PATH"]), mock.patch.object(logfilter, "datetime", SameSecond):
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(logfilter, "datetime", SameSecond):
             logfilter.process_host(*args)
             report = os.path.join(self.reports, "palvelin", "20261007-120000.txt")
             with open(report, encoding="utf-8") as f:
