@@ -40,6 +40,20 @@ ISSUE_LINE = re.compile(r"^\[(critical|high|medium|low)\]( \[known\])? (.*)$")
 
 PROMPT = "Add to known issues? [y]es, [n]o, [e]dit, [s]kip, [q]uit: "
 
+# Answers to PROMPT and their actions.
+ANSWERS = {
+    "y": "add",
+    "yes": "add",
+    "e": "edit",
+    "edit": "edit",
+    "n": "decline",
+    "no": "decline",
+    "s": "skip",
+    "skip": "skip",
+    "q": "quit",
+    "quit": "quit",
+}
+
 # --- Analyses ----------------------------------------------------------------
 
 
@@ -78,14 +92,16 @@ def analyses(report_dir, host, since):
             print(f"{host}/{name}: skipped: {exc}", file=sys.stderr)
 
 
-def add_issues(found, skip, host, stamp, issues):
-    """Add one analysis's issues to found (oldest analysis first, so the latest details win)."""
+def add_issues(found, host, stamp, issues):
+    """Add one analysis's issues to found (oldest analysis first, so the latest details win).
+
+    found maps (host, normalized title) to a candidate, or to None for an issue never to ask about.
+    """
     for issue in issues:
         key = (host, norm(issue["title"]))
         if issue["known"]:  # the known issues file already covers it, also in earlier reports
-            skip.add(key)
-            found.pop(key, None)
-        if key in skip:
+            found[key] = None
+        if key in found and found[key] is None:
             continue
         cand = found.setdefault(key, {"host": host, "stamps": set()})
         cand.update(issue, last=stamp)
@@ -94,25 +110,31 @@ def add_issues(found, skip, host, stamp, issues):
 
 def collect(report_dir, hosts, since, reviewed):
     """Issues not reviewed yet and not marked known in any report, one per host and title, latest details."""
-    found, skip = {}, set(reviewed)
+    found = dict.fromkeys(reviewed)
     for host in hosts:
         for stamp, text in analyses(report_dir, host, since):
             model, issues = parse_analysis(text)
             if model not in (None, "-"):  # without the model (analyze.py wrote it), known issues do not apply
-                add_issues(found, skip, host, stamp, issues)
+                add_issues(found, host, stamp, issues)
     return sorted(
-        found.values(), key=lambda c: (c["host"], SEVERITIES.index(c["severity"]), -len(c["stamps"]), norm(c["title"]))
+        (c for c in found.values() if c is not None),
+        key=lambda c: (c["host"], SEVERITIES.index(c["severity"]), -len(c["stamps"]), norm(c["title"])),
     )
 
 
 # --- Files -------------------------------------------------------------------
 
 
+def content_lines(f):
+    """The stripped lines of a file, without empty lines and lines starting with #."""
+    return [s for s in (line.strip() for line in f) if s and not s.startswith("#")]
+
+
 def load_reviewed(path):
     """(host, normalized title) pairs of a reviewed file with "<host>: <title>" lines; missing file means none."""
     try:
         with open(path, encoding="utf-8") as f:
-            lines = [s for s in (line.strip() for line in f) if s and not s.startswith("#")]
+            lines = content_lines(f)
     except FileNotFoundError:
         return set()
     return {(host, norm(title)) for host, _, title in (s.partition(": ") for s in lines)}
@@ -152,22 +174,24 @@ def edit(ask, default):
             readline.set_startup_hook()
 
 
+def answer_result(action, ask, default):
+    """(action, known issues line or None) for one answer's action, or None to ask again."""
+    if action is None:
+        print("Answer y, n, e, s or q.")
+        return None
+    if action == "edit":
+        line = edit(ask, default)
+        return ("add", line) if line else None
+    return action, default if action == "add" else None
+
+
 def ask_one(cand, ask):
     """Ask about one issue until the answer is valid. Returns (action, known issues line or None)."""
     default = f"{cand['host']}: {cand['title']}"
-    actions = {"n": "decline", "no": "decline", "s": "skip", "skip": "skip", "q": "quit", "quit": "quit"}
-    while True:
-        answer = ask(PROMPT).strip().lower()
-        if answer in ("y", "yes"):
-            return "add", default
-        if answer in ("e", "edit"):
-            line = edit(ask, default)
-            if line:
-                return "add", line
-        elif answer in actions:
-            return actions[answer], None
-        else:
-            print("Answer y, n, e, s or q.")
+    result = None
+    while result is None:
+        result = answer_result(ANSWERS.get(ask(PROMPT).strip().lower()), ask, default)
+    return result
 
 
 def review(cands, known_path, reviewed_path, ask=input):
@@ -182,13 +206,19 @@ def review(cands, known_path, reviewed_path, ask=input):
             break
         if action == "quit":
             break
-        if action == "add":
-            append_line(known_path, line)
-            print(f"Added: {line}")
-        if action != "skip":
-            append_line(reviewed_path, f"{cand['host']}: {cand['title']}")
+        save_answer(cand, (action, line), known_path, reviewed_path)
         counts[action] += 1
     return counts
+
+
+def save_answer(cand, answer, known_path, reviewed_path):
+    """Save one (action, line) answer: an added line, and an added or declined issue as reviewed."""
+    action, line = answer
+    if action == "add":
+        append_line(known_path, line)
+        print(f"Added: {line}")
+    if action != "skip":
+        append_line(reviewed_path, f"{cand['host']}: {cand['title']}")
 
 
 # --- Main processing ---------------------------------------------------------
@@ -201,13 +231,18 @@ def report_hosts(ap, args):
         if unknown:
             ap.error(f"no report directory for host(s): {', '.join(unknown)}")
         return args.hosts
+    return host_dirs(ap, args.report_dir)
+
+
+def host_dirs(ap, report_dir):
+    """Every directory in the report directory, sorted; none if the report directory is missing."""
     try:
-        names = os.listdir(args.report_dir)
+        names = os.listdir(report_dir)
     except FileNotFoundError:
         return []
     except OSError as exc:
         ap.error(f"cannot read report directory: {exc}")
-    return sorted(d for d in names if os.path.isdir(os.path.join(args.report_dir, d)))
+    return sorted(d for d in names if os.path.isdir(os.path.join(report_dir, d)))
 
 
 def main():
