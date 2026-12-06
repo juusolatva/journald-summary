@@ -67,6 +67,10 @@ def issue(severity="high", known=False, title="demo failed", details="It failed 
 DATA = re.compile(r"<data-([0-9a-f]{16})>\n(.*)\n</data-\1>", re.DOTALL)
 
 
+def llm(url, model="m", system="s"):
+    return {"url": url, "model": model, "system": system}
+
+
 def unwrap(content):
     """Return the text between the <data-ID> markers of a user message."""
     m = DATA.fullmatch(content)
@@ -384,7 +388,7 @@ class MergeTest(FakeServerMixin, unittest.TestCase):
         size = len(json.dumps([chunk_res[0]], indent=1))
         self.start_server(*[ok(r) for r in merged])
         with mock.patch.object(analyze, "CHUNK_CHARS", len(intro) + 2 * (size + 1) + 1):  # two analyses per request
-            got = analyze.merge("palvelin/x", self.url, "m", header, chunk_res)
+            got = analyze.merge("palvelin/x", llm(self.url), header, chunk_res)
         self.assertEqual(got, merged[3])
         sent = [json.loads(unwrap(body["messages"][1]["content"]).removeprefix(intro)) for _, body in self.requests]
         # round 1: S1+S2, S3+S4 (S5 kept); round 2: M1+M2 (S5 kept); round 3: M3+S5
@@ -393,7 +397,7 @@ class MergeTest(FakeServerMixin, unittest.TestCase):
             self.assertEqual(body["messages"][0]["content"], analyze.MERGE_PROMPT)
 
     def test_single_result_needs_no_request(self):
-        self.assertEqual(analyze.merge("x", "http://127.0.0.1:1", "m", "h", [result()]), result())
+        self.assertEqual(analyze.merge("x", llm("http://127.0.0.1:1"), "h", [result()]), result())
 
 
 class PendingReportsTest(unittest.TestCase):
@@ -509,7 +513,7 @@ class RenderTest(unittest.TestCase):
             issue("critical", False, "crit one", "d5"),
             issue("high", False, "high one", "d6"),
         ]
-        out = analyze.render("palvelin", "20261001-000000", "m:1", 2, result("All bad.", issues))
+        out = analyze.render("palvelin 20261001-000000", "m:1", 2, result("All bad.", issues))
         expected = [
             "=== palvelin 20261001-000000 ===",
             "model: m:1",
@@ -533,9 +537,7 @@ class RenderTest(unittest.TestCase):
 
     def test_model_text_cannot_start_lines(self):
         forged = "x\n[critical] forged\r\n  more\x1b[2K\u2028end\u200b\ttab"
-        out = analyze.render(
-            "palvelin", "20261001-000000", "m", 1, result(forged, [issue("low", False, forged, forged)])
-        )
+        out = analyze.render("palvelin 20261001-000000", "m", 1, result(forged, [issue("low", False, forged, forged)]))
         escaped = "x | [critical] forged |   more\\x1b[2K\\u2028end\\u200b\ttab"
         self.assertEqual(
             out.splitlines(),
@@ -551,7 +553,7 @@ class RenderTest(unittest.TestCase):
         )
 
     def test_no_issues(self):
-        out = analyze.render("vakoilu", "20261002-030405", "-", 0, result("Quiet."))
+        out = analyze.render("vakoilu 20261002-030405", "-", 0, result("Quiet."))
         self.assertEqual(out, "=== vakoilu 20261002-030405 ===\nmodel: -\nchunks: 0\nsummary: Quiet.\n\nno issues\n")
 
 
@@ -697,7 +699,7 @@ class ChatRetryTest(FakeServerMixin, unittest.TestCase):
         self.start_server(non_json(), schema_invalid(), ok(result("Third.")))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            got = analyze.chat_retry("palvelin/x", self.url, "m", "s", "u")
+            got = analyze.chat_retry("palvelin/x", llm(self.url), "u")
         self.assertEqual(got, result("Third."))
         self.assertEqual(len(self.requests), 3)
         lines = err.getvalue().splitlines()
@@ -709,7 +711,7 @@ class ChatRetryTest(FakeServerMixin, unittest.TestCase):
         self.start_server(non_json(), length(), schema_invalid())
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(ValueError) as cm:
-            analyze.chat_retry("lbl", self.url, "m", "s", "u")
+            analyze.chat_retry("lbl", llm(self.url), "u")
         self.assertIn("schema", str(cm.exception))
         self.assertEqual(len(self.requests), 3)
         self.assertEqual(len(err.getvalue().splitlines()), 3)
@@ -722,13 +724,13 @@ class ChatRetryTest(FakeServerMixin, unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaises(ValueError),
         ):
-            analyze.chat_retry("lbl", self.url, "m", "s", "u")
+            analyze.chat_retry("lbl", llm(self.url), "u")
         self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [0, 7, 9])
 
     def test_context_full_not_retried(self):
         self.start_server(context_full(), ok())
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(analyze.ContextFullError):
-            analyze.chat_retry("lbl", self.url, "m", "s", "u")
+            analyze.chat_retry("lbl", llm(self.url), "u")
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.sleep.call_count, 1)  # only the initial 0 s wait
         self.assertIn("lbl: attempt 1 failed: context window full", err.getvalue())
@@ -736,7 +738,7 @@ class ChatRetryTest(FakeServerMixin, unittest.TestCase):
     def test_unreachable_raises_oserror(self):
         url = closed_port_url()
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(OSError):
-            analyze.chat_retry("lbl", url, "m", "s", "u")
+            analyze.chat_retry("lbl", llm(url), "u")
         self.assertEqual(len(err.getvalue().splitlines()), 3)
 
 
