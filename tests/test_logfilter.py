@@ -308,7 +308,14 @@ class HelpersTest(unittest.TestCase):
         stats.update(first_ts=BASE_TS, last_ts=BASE_TS)
         seen = dict.fromkeys(list(patterns)[:20], "2026-10-01T00:00:00+03:00")
         report = logfilter.render_report("palvelin", "normal", stats, seen)
-        self.assertEqual(report.count("[NEW]"), 30)
+        lines = report.splitlines()
+        # each pattern's template, mapped to whether its heading (the line before) is marked new
+        marked = {
+            line.removeprefix("  pattern: "): "[NEW]" in lines[i - 1]
+            for i, line in enumerate(lines)
+            if line.startswith("  pattern: ")
+        }
+        self.assertEqual(marked, {p["template"]: k not in seen for k, p in patterns.items()})
         self.assertIn("(0 with rule matches, 30 new)", report)
         self.assertNotIn("note: no saved patterns", report)
 
