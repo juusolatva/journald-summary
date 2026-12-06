@@ -299,23 +299,25 @@ class HelpersTest(unittest.TestCase):
             self.assertEqual(logfilter.read_file(path), "first")
             self.assertEqual(os.listdir(os.path.dirname(path)), ["report.txt"])
 
-    def test_render_report_new_keys_membership_is_not_linear(self):
-        class CountingList(list):
-            checks = 0
-
-            def __contains__(self, item):
-                CountingList.checks += 1
-                return super().__contains__(item)
-
+    def test_render_report_marks_patterns_not_in_seen_new(self):
         patterns = {}
         for i in range(50):
-            logfilter.add_entry(patterns, {}, "app", f"warning {chr(97 + i % 26)}{chr(97 + i // 26)}", 4, BASE_TS, [])
+            msg = f"warning {chr(97 + i % 26)}{chr(97 + i // 26)}"
+            logfilter.add_entry(patterns, {}, {"ident": "app", "msg": msg, "prio": 4, "ts": BASE_TS}, [])
         stats = {"patterns": patterns, "by_prio": Counter({4: 50}), "total": 50, "noise": 0}
         stats.update(first_ts=BASE_TS, last_ts=BASE_TS)
-        new_keys = CountingList(patterns)
-        report = logfilter.render_report("palvelin", "normal", stats, {}, new_keys)
-        self.assertEqual(report.count("[NEW]"), 50)
-        self.assertEqual(CountingList.checks, 0)  # render_report builds a set instead of scanning the list
+        seen = dict.fromkeys(list(patterns)[:20], "2026-10-01T00:00:00+03:00")
+        report = logfilter.render_report("palvelin", "normal", stats, seen)
+        lines = report.splitlines()
+        # each pattern's template, mapped to whether its heading (the line before) is marked new
+        marked = {
+            line.removeprefix("  pattern: "): "[NEW]" in lines[i - 1]
+            for i, line in enumerate(lines)
+            if line.startswith("  pattern: ")
+        }
+        self.assertEqual(marked, {p["template"]: k not in seen for k, p in patterns.items()})
+        self.assertIn("(0 with rule matches, 30 new)", report)
+        self.assertNotIn("note: no saved patterns", report)
 
 
 class RulesTest(unittest.TestCase):
