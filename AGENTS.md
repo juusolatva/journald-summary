@@ -169,6 +169,10 @@ python3 -m py_compile logfilter.py analyze.py known_issues.py
 - `-m py_compile`: executes standard library module `py_compile` to compile source code to bytecode.
 - `logfilter.py analyze.py known_issues.py`: target script files to check.
 
+## CodeScene
+
+After changing code, run `code_health_review` on the changed files. If Code Health drops, fix the issues, run the review again, and use `code_health_score` to confirm the result. Before finishing, run `pre_commit_code_health_safeguard` and only stop when it passes. The conventions above still apply: fix too many function arguments without adding classes, and never change the report format, pattern keys or analysis format to improve a score.
+
 ## Test data
 
 Logs are sensitive. Never use real log content in tests, examples, or commit messages. Use synthetic data with documentation address ranges only:

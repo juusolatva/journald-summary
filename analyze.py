@@ -185,13 +185,18 @@ def split_report(text):
     if "" not in lines:
         return "\n".join(lines), []
     blank = lines.index("")
+    return "\n".join(lines[:blank]), pattern_blocks(lines[blank + 1 :])
+
+
+def pattern_blocks(lines):
+    """Join each pattern heading with its following two-space-indented lines."""
     blocks = []
-    for line in lines[blank + 1 :]:
+    for line in lines:
         if line.startswith("  ") and blocks:
             blocks[-1] += "\n" + line
         else:
             blocks.append(line)
-    return "\n".join(lines[:blank]), blocks
+    return blocks
 
 
 def pack(items, base, size=len, min_items=1):
@@ -290,18 +295,19 @@ def is_text(value):
     return True
 
 
+def valid_issue(issue):
+    return (
+        isinstance(issue, dict)
+        and issue.get("severity") in SEVERITIES
+        and isinstance(issue.get("known"), bool)
+        and is_text(issue.get("title"))
+        and is_text(issue.get("details"))
+    )
+
+
 def validate(result):
     ok = isinstance(result, dict) and is_text(result.get("summary")) and isinstance(result.get("issues"), list)
-    for issue in result.get("issues", []) if ok else []:
-        ok = (
-            ok
-            and isinstance(issue, dict)
-            and issue.get("severity") in SEVERITIES
-            and isinstance(issue.get("known"), bool)
-            and is_text(issue.get("title"))
-            and is_text(issue.get("details"))
-        )
-    if not ok:
+    if not (ok and all(valid_issue(issue) for issue in result["issues"])):
         raise ValueError("reply does not match the schema")
 
 
@@ -346,20 +352,18 @@ def chat(url, model, system, user):
     return result
 
 
-def reply_content(reply):
-    """message.content of a finished /api/chat reply; a reply of any other shape is a ValueError."""
-    if not isinstance(reply, dict) or reply.get("done") is not True:
-        raise ValueError("reply is not a finished chat response")
+def check_tokens(reply):
+    """ValueError if the reply's token counts are not integers, ContextFullError if they reach NUM_CTX."""
     counts = [reply.get("prompt_eval_count", 0), reply.get("eval_count", 0)]
     if not all(isinstance(n, int) and not isinstance(n, bool) for n in counts):
         raise ValueError("token counts are not integers")
     used = sum(counts)
-    # Before done_reason: a prompt that leaves no room for the answer also ends with "length".
     # Ollama may also truncate a prompt that does not fit, silently.
     if used >= NUM_CTX:
         raise ContextFullError(f"context window full ({used} tokens); lower CHUNK_CHARS or raise NUM_CTX")
-    if reply.get("done_reason", "stop") != "stop":
-        raise ValueError(f"generation stopped early ({reply.get('done_reason')})")
+
+
+def message_content(reply):
     message = reply.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str):
@@ -367,13 +371,27 @@ def reply_content(reply):
     return content
 
 
-def chat_retry(label, url, model, system, user):
-    """chat() with retries. Raises the last error when all attempts fail, or a ContextFullError at once."""
+def reply_content(reply):
+    """message.content of a finished /api/chat reply; a reply of any other shape is a ValueError."""
+    if not isinstance(reply, dict) or reply.get("done") is not True:
+        raise ValueError("reply is not a finished chat response")
+    # Before done_reason: a prompt that leaves no room for the answer also ends with "length".
+    check_tokens(reply)
+    if reply.get("done_reason", "stop") != "stop":
+        raise ValueError(f"generation stopped early ({reply.get('done_reason')})")
+    return message_content(reply)
+
+
+def chat_retry(label, llm, user):
+    """chat() with retries, using llm's "url", "model" and "system" (prompt).
+
+    Raises the last error when all attempts fail, or a ContextFullError at once.
+    """
     delays = [0] + RETRY_DELAYS
     for attempt, delay in enumerate(delays, 1):
         time.sleep(delay)
         try:
-            return chat(url, model, system, user)
+            return chat(llm["url"], llm["model"], llm["system"], user)
         except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
             print(f"{label}: attempt {attempt} failed: {exc}", file=sys.stderr)
             if attempt == len(delays) or isinstance(exc, ContextFullError):
@@ -394,10 +412,13 @@ def one_line(s):
     )
 
 
-def render(host, stamp, model, n_chunks, result):
-    """Analysis text. Model-written fields go through one_line(), so only this function starts a line."""
+def render(title, model, n_chunks, result):
+    """Analysis text; title is "<host> <stamp>".
+
+    Model-written fields go through one_line(), so only this function starts a line.
+    """
     summary = one_line(result["summary"])
-    out = [f"=== {host} {stamp} ===", f"model: {model}", f"chunks: {n_chunks}", f"summary: {summary}", ""]
+    out = [f"=== {title} ===", f"model: {model}", f"chunks: {n_chunks}", f"summary: {summary}", ""]
     issues = sorted(result["issues"], key=lambda i: (i["known"], SEVERITIES.index(i["severity"])))
     if not issues:
         out.append("no issues")
@@ -408,11 +429,17 @@ def render(host, stamp, model, n_chunks, result):
     return "\n".join(out) + "\n"
 
 
-def analyze_report(host, stamp, path, url, model, system):
-    header, blocks = split_report(read_report(path))
-    label = f"{host}/{stamp}"
-    if not (header.startswith("=== ") and HEADER_COUNTS.search(header)):  # empty or damaged file
+def check_header(header):
+    """ValueError unless the header is a logfilter report header, for an empty or damaged file."""
+    if not (header.startswith("=== ") and HEADER_COUNTS.search(header)):
         raise ValueError("not a logfilter report: header missing")
+
+
+def analyze_report(host, stamp, path, llm):
+    """Analysis text of one report, asking llm (see chat_retry) when the report selected any patterns."""
+    header, blocks = split_report(read_report(path))
+    label, title = f"{host}/{stamp}", f"{host} {stamp}"
+    check_header(header)
     if NO_ENTRIES.search(header):  # a quiet host still logs something; nothing at all means logs stopped arriving
         silent = {
             "severity": "high",
@@ -421,39 +448,66 @@ def analyze_report(host, stamp, path, url, model, system):
             "details": "The report read no journal entries at all. The host may be down or its logs may have "
             "stopped arriving.",
         }
-        return render(
-            host, stamp, "-", 0, {"summary": "No journal entries were read for this host.", "issues": [silent]}
-        )
+        return render(title, "-", 0, {"summary": "No journal entries were read for this host.", "issues": [silent]})
     if not blocks:
         result = {"summary": "No entries were selected in this report.", "issues": []}
-        return render(host, stamp, "-", 0, result)
+        return render(title, "-", 0, result)
     chunks = make_chunks(header, blocks)
-    results = [chat_retry(f"{label} chunk {i}/{len(chunks)}", url, model, system, c) for i, c in enumerate(chunks, 1)]
-    return render(host, stamp, model, len(chunks), merge(label, url, model, header, results))
+    results = [chat_retry(f"{label} chunk {i}/{len(chunks)}", llm, c) for i, c in enumerate(chunks, 1)]
+    return render(title, llm["model"], len(chunks), merge(label, llm, header, results))
 
 
-def merge(label, url, model, header, results):
-    """Merge chunk analyses into one, in rounds of requests that fit CHUNK_CHARS.
+def merge(label, llm, header, results):
+    """Merge chunk analyses into one, in rounds of requests that fit CHUNK_CHARS, with MERGE_PROMPT.
 
     Each request takes at least two analyses, so every round leaves fewer; a single one left over is kept as it is.
     """
     intro = header + "\n\nChunk analyses:\n"
+    merger = {**llm, "system": MERGE_PROMPT}
     while len(results) > 1:
         groups = pack(results, len(intro), size=lambda r: len(json.dumps([r], indent=1)), min_items=2)
         n = len(groups)
         results = [
             g[0]
             if len(g) == 1
-            else chat_retry(
-                f"{label} merge" + (f" {i}/{n}" if n > 1 else ""),
-                url,
-                model,
-                MERGE_PROMPT,
-                intro + json.dumps(g, indent=1),
-            )
+            else chat_retry(f"{label} merge" + (f" {i}/{n}" if n > 1 else ""), merger, intro + json.dumps(g, indent=1))
             for i, g in enumerate(groups, 1)
         ]
     return results[0]
+
+
+def given_up(title, exc):
+    """Analysis text for a report that failed until it was GIVE_UP_DAYS old."""
+    failed = {
+        "severity": "medium",
+        "known": False,
+        "title": "Report could not be analyzed",
+        "details": f"Gave up after {GIVE_UP_DAYS} days: {exc}. Read the report itself.",
+    }
+    return render(title, "-", 0, {"summary": "Analysis failed.", "issues": [failed]})
+
+
+def process_report(host, stamp, path, llm):
+    """Analyze one report and write the analysis next to it. Returns 0, or 1 if anything failed.
+
+    OSError and HTTPException from the server are raised: the caller stops the run.
+    """
+    status, done, out = 0, "analyzed", sys.stdout
+    try:
+        analysis = analyze_report(host, stamp, path, llm)
+    except (ValueError, KeyError) as exc:  # unreadable report or bad reply: try the others
+        print(f"{host}/{stamp}: {exc}", file=sys.stderr)
+        if not too_old(stamp):
+            return 1
+        analysis = given_up(f"{host} {stamp}", exc)
+        status, done, out = 1, f"older than {GIVE_UP_DAYS} days, gave up", sys.stderr
+    try:
+        write_atomic(os.path.join(os.path.dirname(path), f"{stamp}.analysis.txt"), analysis)
+    except OSError as exc:  # report stays pending; the other reports can still be saved
+        print(f"{host}/{stamp}: cannot write analysis: {exc}", file=sys.stderr)
+        return 1
+    print(f"{host}/{stamp}: {done}", file=out)
+    return status
 
 
 def report_hosts(ap, args):
@@ -463,17 +517,27 @@ def report_hosts(ap, args):
         if unknown:
             ap.error(f"no report directory for host(s): {', '.join(unknown)}")
         return args.hosts
+    return host_dirs(ap, args.report_dir)
+
+
+def host_dirs(ap, report_dir):
+    """Every directory in the report directory, sorted; none if the report directory is missing."""
     try:
-        names = os.listdir(args.report_dir)
+        names = os.listdir(report_dir)
     except FileNotFoundError:  # logfilter has not written any report yet
-        print(f"{args.report_dir}: no report directory yet, nothing to analyze")
+        print(f"{report_dir}: no report directory yet, nothing to analyze")
         return []
     except OSError as exc:  # not a directory, no permission: a setup error, not an empty run
         ap.error(f"cannot read report directory: {exc}")
-    return sorted(d for d in names if os.path.isdir(os.path.join(args.report_dir, d)))
+    return sorted(d for d in names if os.path.isdir(os.path.join(report_dir, d)))
 
 
-def main():
+def system_prompt(known):
+    return SYSTEM_PROMPT + "\nKnown issues:\n" + ("\n".join(f"- {k}" for k in known) or NO_KNOWN) + "\n"
+
+
+def parse_args():
+    """(parser, arguments); the parser is returned for its error() method."""
     ap = argparse.ArgumentParser(description="Analyze logfilter reports with a local Ollama model.")
     ap.add_argument("hosts", nargs="*", help="hosts to process (default: every directory in the report directory)")
     ap.add_argument(
@@ -486,40 +550,21 @@ def main():
     url = urllib.parse.urlsplit(args.url)
     if url.scheme not in ("http", "https") or not url.hostname:
         ap.error(f"--url must be an http:// or https:// URL: {args.url}")
+    return ap, args
 
+
+def main():
+    ap, args = parse_args()
     hosts = report_hosts(ap, args)
-
-    known = load_known(args.known_issues)
-    system = SYSTEM_PROMPT + "\nKnown issues:\n" + ("\n".join(f"- {k}" for k in known) or NO_KNOWN) + "\n"
+    llm = {"url": args.url, "model": args.model, "system": system_prompt(load_known(args.known_issues))}
 
     status = 0
     for host, stamp, path in pending_reports(args.report_dir, hosts):
-        done, out = "analyzed", sys.stdout
         try:
-            analysis = analyze_report(host, stamp, path, args.url, args.model, system)
+            status |= process_report(host, stamp, path, llm)
         except (OSError, http.client.HTTPException) as exc:  # server unreachable: stop, retry later
             print(f"{host}/{stamp}: {exc}; stopping, remaining reports are left for the next run", file=sys.stderr)
             return 1
-        except (ValueError, KeyError) as exc:  # unreadable report or bad reply: try the others
-            print(f"{host}/{stamp}: {exc}", file=sys.stderr)
-            status = 1
-            if not too_old(stamp):
-                continue
-            failed = {
-                "severity": "medium",
-                "known": False,
-                "title": "Report could not be analyzed",
-                "details": f"Gave up after {GIVE_UP_DAYS} days: {exc}. Read the report itself.",
-            }
-            analysis = render(host, stamp, "-", 0, {"summary": "Analysis failed.", "issues": [failed]})
-            done, out = f"older than {GIVE_UP_DAYS} days, gave up", sys.stderr
-        try:
-            write_atomic(os.path.join(args.report_dir, host, f"{stamp}.analysis.txt"), analysis)
-        except OSError as exc:  # report stays pending; the other reports can still be saved
-            print(f"{host}/{stamp}: cannot write analysis: {exc}", file=sys.stderr)
-            status = 1
-            continue
-        print(f"{host}/{stamp}: {done}", file=out)
     return status
 
 
