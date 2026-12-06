@@ -251,10 +251,11 @@ class ChatTest(FakeServerMixin, unittest.TestCase):
 
 class ChatRetryTest(FakeServerMixin, unittest.TestCase):
     def setUp(self):
+        super().setUp()
         p = mock.patch.object(analyze, "RETRY_DELAYS", [0, 0])
         p.start()
         self.addCleanup(p.stop)
-        # stop only this patch: mock.patch.stopall would also stop the module-level patches
+        # stop only this patch: mock.patch.stopall would also stop FakeServerMixin's REQUEST_TIMEOUT patch
         s = mock.patch.object(analyze.time, "sleep")
         self.sleep = s.start()
         self.addCleanup(s.stop)

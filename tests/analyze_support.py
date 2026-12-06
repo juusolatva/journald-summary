@@ -144,6 +144,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class FakeServerMixin:
+    """Fake Ollama server for each test, and a short REQUEST_TIMEOUT for every request a test makes.
+
+    A subclass that defines setUp must call super().setUp().
+    """
+
+    def setUp(self):
+        super().setUp()
+        # no 900 s hang if a server stalls, including another process that took a closed_port_url() port
+        timeout = mock.patch.object(analyze, "REQUEST_TIMEOUT", 10)
+        timeout.start()
+        self.addCleanup(timeout.stop)
+
     def start_server(self, *replies):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         srv.daemon_threads = True
@@ -156,9 +168,6 @@ class FakeServerMixin:
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         self.server = srv
-        timeout = mock.patch.object(analyze, "REQUEST_TIMEOUT", 10)  # no 900 s hang if the fake server stalls
-        timeout.start()
-        self.addCleanup(timeout.stop)
         self.url = f"http://127.0.0.1:{srv.server_address[1]}"
         return srv
 
@@ -187,6 +196,7 @@ class MainBase(FakeServerMixin, unittest.TestCase):
     """Runs main() on a temporary report directory, with no retry waits and no giving up."""
 
     def setUp(self):
+        super().setUp()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
