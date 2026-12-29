@@ -79,6 +79,8 @@ jobs:
   sonarqube:
     name: SonarQube Cloud
     needs: test
+    # Runs started by Dependabot cannot read the Actions secret SONAR_TOKEN.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

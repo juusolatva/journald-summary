@@ -272,7 +272,7 @@ Code follows the `ruff format` layout (line length 120, settings in `pyproject.t
 uv pip compile --universal --generate-hashes --no-header --python-version 3.13 --upgrade --exclude-newer "7 days" requirements-dev.txt -o requirements-dev.lock
 ```
 
-CI (`.github/workflows/ci.yml`) runs `ruff check` and `ruff format --check`, checks that `requirements-dev.lock` satisfies `requirements-dev.txt`, runs the tests with coverage on Python 3.13 and 3.14, and runs a SonarQube Cloud scan, on pushes to `main`, pull requests and a weekly schedule. `.github/workflows/osv-scanner.yml` scans `requirements-dev.lock` with OSV-Scanner on pushes, pull requests and a weekly schedule. Dependabot (`.github/dependabot.yml`) opens weekly update PRs, one for the actions and one for `requirements-dev.txt`. It cannot update `requirements-dev.lock`, so regenerate the lock with the command above on its pip PRs before merging; the test jobs fail until then.
+CI (`.github/workflows/ci.yml`) runs `ruff check` and `ruff format --check`, checks that `requirements-dev.lock` satisfies `requirements-dev.txt`, runs the tests with coverage on Python 3.13 and 3.14, and runs a SonarQube Cloud scan (skipped on runs started by Dependabot), on pushes to `main`, pull requests and a weekly schedule. `.github/workflows/osv-scanner.yml` scans `requirements-dev.lock` with OSV-Scanner on pushes, pull requests and a weekly schedule. Dependabot (`.github/dependabot.yml`) opens weekly update PRs, one for the actions and one for `requirements-dev.txt`. It cannot update `requirements-dev.lock`, so regenerate the lock with the command above on its pip PRs before merging; the test jobs fail until then.
 
 For manual testing:
 
