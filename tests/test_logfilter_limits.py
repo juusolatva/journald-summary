@@ -23,11 +23,11 @@ def flood(count, start=1, **fields):
     return [entry(start + i, f"flood {word(i)}", **fields) for i in range(count)]
 
 
-def read(entries):
-    """Stats of the entries, read the way read_journal() does."""
-    stats = logfilter.read_journal([sys.executable, "-c", ""])
+def read(entries, seen=()):
+    """Stats of the entries, read the way read_journal() does, up to its last trim."""
+    stats = logfilter.read_journal([sys.executable, "-c", ""], {})
     for e in entries:
-        logfilter.read_entry(stats, json.dumps(e))
+        logfilter.read_entry(stats, json.dumps(e), seen)
     return stats
 
 
@@ -67,16 +67,28 @@ class PatternLimitTest(E2EBase):
     def test_new_patterns_are_kept_before_seen_ones(self):
         with mock.patch.object(logfilter, "MAX_PATTERNS", 2):
             stats = read(flood(4))
-            newest = list(stats["patterns"])[-1]
-            logfilter.trim_patterns(stats, {newest})
+            logfilter.trim_patterns(stats, list(stats["patterns"])[:-1])
         self.assertEqual(templates(stats), ["flood d", "flood a"])
         self.assertEqual(stats["left_out"], 2)
 
+    def test_new_warnings_survive_a_trim_while_reading(self):
+        limit = logfilter.MAX_PATTERNS
+        old = flood(limit, prio=3)
+        self.set_entries(old)
+        self.assertOk(self.run_lf("palvelin"))
+        new = [entry(limit + i, f"fresh {word(i)}", prio=4) for i in range(1, 3 * limit + 1)]
+        self.set_entries([*old, *[{**e, "__CURSOR": f"again-{i}"} for i, e in enumerate(old)], *new])
+        res = self.run_lf("palvelin")
+        self.assertOk(res)
+        self.assertIn(f"entries read: {4 * limit} ", res.stdout)
+        self.assertEqual(res.stdout.count("  pattern: fresh "), limit)
+        self.assertNotIn("  pattern: flood ", res.stdout)
+
     def test_memory_is_bounded_while_reading(self):
         with mock.patch.object(logfilter, "MAX_PATTERNS", 5):
-            stats = logfilter.read_journal([sys.executable, "-c", ""])
+            stats = logfilter.read_journal([sys.executable, "-c", ""], {})
             for n, e in enumerate([entry(1, "disk slow", unit="disk.service"), *flood(200, start=2)], 1):
-                logfilter.read_entry(stats, json.dumps(e))
+                logfilter.read_entry(stats, json.dumps(e), {})
                 self.assertLess(len(stats["patterns"]), 20)
                 self.assertEqual(stats["left_out"] + sum(p["count"] for p in stats["patterns"].values()), n)
         self.assertIn("disk slow", templates(stats))
@@ -86,7 +98,7 @@ class PatternLimitTest(E2EBase):
         rules = "I/O error, Out of memory, segfault at, Oops:, Failed with result, No space left on device"
         msgs = [f"{word(i)} {rules} {ips} " + "x" * 5000 for i in range(logfilter.MAX_PATTERNS + 10)]
         stats = read([entry(i, m, unit=None, ident="s" * 600) for i, m in enumerate(msgs)])
-        logfilter.trim_patterns(stats, set(stats["patterns"]))
+        logfilter.trim_patterns(stats, {})
         header, blocks = analyze.split_report(logfilter.render_report("palvelin", "normal", stats, {}))
         self.assertEqual(len(blocks), logfilter.MAX_PATTERNS)
         self.assertLess(max(map(len, blocks)), 2000)

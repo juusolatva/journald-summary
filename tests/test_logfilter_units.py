@@ -266,7 +266,7 @@ class ReadJournalTest(unittest.TestCase):
             mock.patch.object(logfilter.subprocess, "Popen", popen),
             self.assertRaisesRegex(RuntimeError, "boom"),
         ):
-            logfilter.read_journal([sys.executable, "-c", script])
+            logfilter.read_journal([sys.executable, "-c", script], {})
         [proc] = procs
         self.assertLess(proc.returncode, 0)  # killed (it was blocked writing) and waited for
         self.assertTrue(proc.stdout.closed)

@@ -438,8 +438,8 @@ def count_entry(stats, entry, fields):
     stats["by_prio"][fields["prio"]] += 1
 
 
-def read_entry(stats, line):
-    """Count one journalctl JSON line and add it to the patterns if it is selected."""
+def read_entry(stats, line, seen):
+    """Count one journalctl JSON line and add it to the patterns if it is selected (seen: see trim_patterns)."""
     entry = parse_line(line)
     if entry is None:
         return
@@ -451,11 +451,11 @@ def read_entry(stats, line):
     elif verdict == "selected":
         add_entry(stats["patterns"], entry, fields, rules)
         if len(stats["patterns"]) >= 4 * MAX_PATTERNS:  # well above the limit, so counts of rare patterns can grow
-            trim_patterns(stats, frozenset())
+            trim_patterns(stats, seen)
 
 
-def read_journal(cmd):
-    """Run journalctl and aggregate the selected entries into patterns."""
+def read_journal(cmd, seen):
+    """Run journalctl and aggregate the selected entries into at most MAX_PATTERNS patterns."""
     stats = {
         "patterns": {},
         "by_prio": Counter(),
@@ -469,12 +469,13 @@ def read_journal(cmd):
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as proc:
         try:
             for line in proc.stdout:
-                read_entry(stats, line)
+                read_entry(stats, line, seen)
         except BaseException:
             proc.kill()  # so leaving the with block (which waits for journalctl) does not hang
             raise
     if proc.returncode != 0:
         raise RuntimeError(f"journalctl exited with status {proc.returncode}")
+    trim_patterns(stats, seen)
     return stats
 
 
@@ -483,18 +484,20 @@ def sort_key(key, p, new_keys):
     return (0 if p["rules"] else 1, 0 if key in new_keys else 1, p["prio"], -p["count"])
 
 
-def trim_patterns(stats, new_keys):
+def trim_patterns(stats, seen):
     """Keep at most MAX_PATTERNS patterns and count the entries of the others in stats["left_out"].
 
     Every source keeps its first pattern in report order before any source keeps a second one, and so on, so
-    a source that floods the journal does not push out the problems of the others.
+    a source that floods the journal does not push out the problems of the others. Patterns whose keys are not
+    in seen are new, as in render_report().
     """
     patterns = stats["patterns"]
     if len(patterns) <= MAX_PATTERNS:
         return
+    new = {k for k in patterns if k not in seen}
     per_source = Counter()
     ranks = {}
-    for key, p in sorted(patterns.items(), key=lambda item: sort_key(*item, new_keys)):
+    for key, p in sorted(patterns.items(), key=lambda item: sort_key(*item, new)):
         ranks[key] = per_source[p["source"]]
         per_source[p["source"]] += 1
     keep = sorted(ranks, key=ranks.get)[:MAX_PATTERNS]  # stable: equal ranks stay in report order
@@ -580,8 +583,7 @@ def process_host(host, since, state_dir, report_dir):
 
     cmd, mode = journal_command(host, since, None if preview else read_file(cursor_path))
     seen = load_seen(seen_path)
-    stats = read_journal(cmd)
-    trim_patterns(stats, {k for k in stats["patterns"] if k not in seen})
+    stats = read_journal(cmd, seen)
 
     full = render_report(host, mode, stats, seen)
     if report_dir:
