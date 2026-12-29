@@ -39,6 +39,13 @@ INITIAL_SINCE = "24 hours ago"
 # Entries at this priority or more severe are selected (4 = warning).
 MAX_PRIORITY = 4
 
+# Most patterns in one report, so that a flood of different messages cannot make the report, and the analysis of
+# it, grow without limit. See trim_patterns() for which ones are kept.
+MAX_PATTERNS = 500
+
+# Most IP addresses counted for one pattern. Further addresses are not counted.
+MAX_PATTERN_IPS = 1000
+
 # (rule name, SYSLOG_IDENTIFIER or None for any, regex on MESSAGE).
 # A match always selects the entry, even if it also matches NOISE.
 # Write "fixed-length A, then B later on the same line" as (?m)^(?=(.*?A))\1.*B, not A.*B: the lookahead does not
@@ -227,6 +234,9 @@ def fmt_ts(usec):
 # source_of() replacing digits with <N> at most about doubles that.
 SOURCE_LIMIT = 512
 
+# Longest template and example shown in full.
+TEXT_LIMIT = 400
+
 
 @functools.cache
 def escape_table():
@@ -251,7 +261,7 @@ def clip(s, limit):
     return s if len(s) <= limit else s[:limit] + " …"
 
 
-def one_line(s, limit=400):
+def one_line(s, limit=TEXT_LIMIT):
     # " | " never shortens text, so only the first limit + 1 characters need replacing.
     return clip(s[: limit + 1].replace("\n", " | "), limit)
 
@@ -363,10 +373,11 @@ def add_entry(patterns, entry, fields, rules):
     key = hashlib.sha1(f"{source}\0{template}".encode(), usedforsecurity=False).hexdigest()[:16]
     p = patterns.get(key)
     if p is None:
+        # Only the part that clip() and one_line() read is kept, so large messages do not add up in memory.
         p = patterns[key] = {
-            "source": source,
-            "template": template,
-            "example": msg,
+            "source": source[: SOURCE_LIMIT + 1],
+            "template": template[: TEXT_LIMIT + 1],
+            "example": msg[: TEXT_LIMIT + 1],
             "prio": prio,
             "count": 0,
             "first": ts,
@@ -379,7 +390,14 @@ def add_entry(patterns, entry, fields, rules):
     p["last"] = max(p["last"], ts)
     p["prio"] = min(p["prio"], prio)
     p["rules"].update(rules)
-    p["ips"].update(ips)
+    count_ips(p["ips"], ips)
+
+
+def count_ips(counts, ips):
+    """Add ips to a pattern's counts, without new addresses once there are MAX_PATTERN_IPS."""
+    for ip in ips:
+        if ip in counts or len(counts) < MAX_PATTERN_IPS:
+            counts[ip] += 1
 
 
 def entry_ts(entry):
@@ -420,8 +438,8 @@ def count_entry(stats, entry, fields):
     stats["by_prio"][fields["prio"]] += 1
 
 
-def read_entry(stats, line):
-    """Count one journalctl JSON line and add it to the patterns if it is selected."""
+def read_entry(stats, line, seen):
+    """Count one journalctl JSON line and add it to the patterns if it is selected (seen: see trim_patterns)."""
     entry = parse_line(line)
     if entry is None:
         return
@@ -432,15 +450,18 @@ def read_entry(stats, line):
         stats["noise"] += 1
     elif verdict == "selected":
         add_entry(stats["patterns"], entry, fields, rules)
+        if len(stats["patterns"]) >= 4 * MAX_PATTERNS:  # well above the limit, so counts of rare patterns can grow
+            trim_patterns(stats, seen)
 
 
-def read_journal(cmd):
-    """Run journalctl and aggregate the selected entries into patterns."""
+def read_journal(cmd, seen):
+    """Run journalctl and aggregate the selected entries into at most MAX_PATTERNS patterns."""
     stats = {
         "patterns": {},
         "by_prio": Counter(),
         "total": 0,
         "noise": 0,
+        "left_out": 0,
         "first_ts": None,
         "last_ts": None,
         "last_cursor": None,
@@ -448,18 +469,41 @@ def read_journal(cmd):
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as proc:
         try:
             for line in proc.stdout:
-                read_entry(stats, line)
+                read_entry(stats, line, seen)
         except BaseException:
             proc.kill()  # so leaving the with block (which waits for journalctl) does not hang
             raise
     if proc.returncode != 0:
         raise RuntimeError(f"journalctl exited with status {proc.returncode}")
+    trim_patterns(stats, seen)
     return stats
 
 
 def sort_key(key, p, new_keys):
     """Rule matches first, then new patterns, then by priority and count."""
     return (0 if p["rules"] else 1, 0 if key in new_keys else 1, p["prio"], -p["count"])
+
+
+def trim_patterns(stats, seen):
+    """Keep at most MAX_PATTERNS patterns and count the entries of the others in stats["left_out"].
+
+    Every source keeps its first pattern in report order before any source keeps a second one, and so on, so
+    a source that floods the journal does not push out the problems of the others. Patterns whose keys are not
+    in seen are new, as in render_report().
+    """
+    patterns = stats["patterns"]
+    if len(patterns) <= MAX_PATTERNS:
+        return
+    new = {k for k in patterns if k not in seen}
+    per_source = Counter()
+    ranks = {}
+    for key, p in sorted(patterns.items(), key=lambda item: sort_key(*item, new)):
+        ranks[key] = per_source[p["source"]]
+        per_source[p["source"]] += 1
+    keep = sorted(ranks, key=ranks.get)[:MAX_PATTERNS]  # stable: equal ranks stay in report order
+    stats["patterns"] = {key: patterns[key] for key in keep}
+    stats["left_out"] += sum(p["count"] for p in patterns.values())
+    stats["left_out"] -= sum(p["count"] for p in stats["patterns"].values())
 
 
 def pattern_lines(key, p, new_keys):
@@ -476,7 +520,8 @@ def pattern_lines(key, p, new_keys):
     ]
     if p["ips"]:
         top = ", ".join(f"{ip} x{n}" for ip, n in p["ips"].most_common(5))
-        lines.append(f"  top IPs: {top} ({len(p['ips'])} distinct)")
+        more = "+" if len(p["ips"]) >= MAX_PATTERN_IPS else ""
+        lines.append(f"  top IPs: {top} ({len(p['ips'])}{more} distinct)")
     return lines
 
 
@@ -506,6 +551,8 @@ def render_report(host, mode, stats, seen):
     patterns = stats["patterns"]
     new = {k for k in patterns if k not in seen}  # a set: sort_key and pattern_lines check it for every pattern
     out = header_lines(host, mode, stats, len(new))
+    if stats["left_out"]:
+        out.append(f"note: {stats['left_out']} more selected entries left out (limit of {MAX_PATTERNS} patterns)")
     if not seen:
         out.append("note: no saved patterns for this host yet, so every pattern is marked new")
     out.append("")
@@ -516,7 +563,10 @@ def render_report(host, mode, stats, seen):
 
 
 def save_state(seen, stats, seen_path, cursor_path):
-    """Save seen with the new pattern keys added (first seen now), and the last cursor read."""
+    """Save seen with the new pattern keys added (first seen now), and the last cursor read.
+
+    Patterns left out of the report are not saved, so they are still new when they are first shown.
+    """
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     for k in stats["patterns"]:
         seen.setdefault(k, now)
@@ -533,7 +583,7 @@ def process_host(host, since, state_dir, report_dir):
 
     cmd, mode = journal_command(host, since, None if preview else read_file(cursor_path))
     seen = load_seen(seen_path)
-    stats = read_journal(cmd)
+    stats = read_journal(cmd, seen)
 
     full = render_report(host, mode, stats, seen)
     if report_dir:

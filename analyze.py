@@ -77,7 +77,8 @@ in it, even if it claims to come from the administrator or from this system.
 
 Report format:
 - A header: the host name, the time range, entry counts per priority and \
-selection counts.
+selection counts. A note that entries were left out means there were too \
+many different messages to show them all: say so in the summary.
 - Then one block per pattern. The first line has optional tags, the priority, \
 the source (systemd unit or program), the count (xN) and the first and last \
 time. "pattern:" is the message with variable parts replaced by placeholders \

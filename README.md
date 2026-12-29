@@ -107,6 +107,8 @@ report size: 1411 characters
 
 Patterns are sorted so that rule matches come first, then new patterns, then by priority (most severe first) and by count (largest first).
 
+A report holds at most `MAX_PATTERNS` (500) patterns, so a program that logs very many different messages cannot make the report, and the analysis of it, grow without limit. Above the limit, every source keeps its first pattern in the order above before any source keeps a second one, and so on, so a flood from one source does not push out the problems of the others. The `selected:` line then counts only the patterns shown, and the header says how much is missing: `note: 1234 more selected entries left out (limit of 500 patterns)`. Patterns left out are not saved in `seen.json`, so they are marked new when they are first shown. During a very large flood, a pattern can be dropped and start again while the journal is read, so its count and times can cover only part of its entries; the rest are counted in the note. At most `MAX_PATTERN_IPS` (1000) addresses are counted per pattern, shown as `(1000+ distinct)`.
+
 Text taken from the journal (the source, `pattern:` and `example:`) is written on one line. Newlines in messages become ` | `. Control, format and line separator characters other than tab (for example CR, ESC and U+2028) are written as visible escapes such as `\r`, `\x1b` and `\u2028`, so a log line cannot add or overwrite report lines or send terminal escape sequences. `pattern:` and `example:` are cut at 400 characters and the source at 512 (longer than any valid unit name), with ` …` marking the cut. Backslashes are not escaped, so a literal `\x1b` in a message looks the same as an escaped ESC.
 
 The stage 2 analysis (`analyze.py`) reads this format, so changes to it must be made with care.
@@ -122,6 +124,8 @@ All settings are at the top of `logfilter.py`:
 | `DEFAULT_STATE_DIR` | Default for `--state-dir` |
 | `INITIAL_SINCE` | Window for the first normal run of a host |
 | `MAX_PRIORITY` | Least severe priority that is selected (4 = warning) |
+| `MAX_PATTERNS` | Most patterns in one report |
+| `MAX_PATTERN_IPS` | Most IP addresses counted for one pattern |
 | `RULES` | `(name, identifier or None, regex)`: always selected |
 | `ALWAYS_INCLUDE` | `(identifier or None, regex)`: selected regardless of priority |
 | `NOISE` | `(identifier or None, regex)`: dropped unless a rule matches |
