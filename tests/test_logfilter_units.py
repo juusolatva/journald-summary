@@ -229,7 +229,7 @@ class HelpersTest(unittest.TestCase):
         for i in range(50):
             msg = f"warning {chr(97 + i % 26)}{chr(97 + i // 26)}"
             logfilter.add_entry(patterns, {}, {"ident": "app", "msg": msg, "prio": 4, "ts": BASE_TS}, [])
-        stats = {"patterns": patterns, "by_prio": Counter({4: 50}), "total": 50, "noise": 0}
+        stats = {"patterns": patterns, "by_prio": Counter({4: 50}), "total": 50, "noise": 0, "left_out": 0}
         stats.update(first_ts=BASE_TS, last_ts=BASE_TS)
         seen = dict.fromkeys(list(patterns)[:20], "2026-10-01T00:00:00+03:00")
         report = logfilter.render_report("palvelin", "normal", stats, seen)

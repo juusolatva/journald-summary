@@ -18,7 +18,7 @@ Stage 2, `analyze.py`, reads the report files and sends them, in chunks when nee
 - `analyze.py`: configuration and prompts, report parsing and chunking, Ollama requests and retries, and main processing.
 - `systemd/`: daily logfilter timer and the two services.
 - `known_issues.py`: configuration, analysis file parsing and candidate collection, file appends, questions, and main processing.
-- `tests/test_logfilter_*.py`, `tests/test_analyze_*.py`, `tests/test_known_issues.py`: synthetic unit and integration tests, also collected by pytest through `pytest.ini`. The logfilter tests are split by concern (`units`, `rules`, `runs`, `filtering`); their shared fixtures (`entry()`, the fake `journalctl`, `E2EBase`) are in `tests/logfilter_support.py`. The analyze tests are split the same way (`reports`, `ollama`, `main`, `failures`); their shared fixtures (synthetic reports and replies, `FakeServerMixin`, `MainBase`) are in `tests/analyze_support.py`.
+- `tests/test_logfilter_*.py`, `tests/test_analyze_*.py`, `tests/test_known_issues.py`: synthetic unit and integration tests, also collected by pytest through `pytest.ini`. The logfilter tests are split by concern (`units`, `rules`, `runs`, `filtering`, `limits`); their shared fixtures (`entry()`, the fake `journalctl`, `E2EBase`) are in `tests/logfilter_support.py`. The analyze tests are split the same way (`reports`, `ollama`, `main`, `failures`); their shared fixtures (synthetic reports and replies, `FakeServerMixin`, `MainBase`) are in `tests/analyze_support.py`.
 - `pyproject.toml`: Ruff and coverage settings. `requirements-dev.txt` and `requirements-dev.lock`: development tools and their hashed lock. `.github/` and `sonar-project.properties`: CI and dependency updates.
 
 ## CLI
@@ -70,7 +70,7 @@ Stage 2, `analyze.py`, reads the report files and sends them, in chunks when nee
   1. `RULES`: match always selects entry, bypassing `NOISE` and priority limits.
   2. `NOISE`: match drops entry if no rule matched (even if matching `ALWAYS_INCLUDE`).
   3. Priority selection: entry is selected if `PRIORITY <= MAX_PRIORITY` or if it matches `ALWAYS_INCLUDE`.
-- Keep all configuration settings (`REMOTE_DIR`, `DEFAULT_STATE_DIR`, `INITIAL_SINCE`, `MAX_PRIORITY`) and tunable lists (`HOSTS`, `RULES`, `ALWAYS_INCLUDE`, `NOISE`, `EXTRA_NORMALIZERS`) in the configuration section at the top of the file.
+- Keep all configuration settings (`REMOTE_DIR`, `DEFAULT_STATE_DIR`, `INITIAL_SINCE`, `MAX_PRIORITY`, `MAX_PATTERNS`, `MAX_PATTERN_IPS`) and tunable lists (`HOSTS`, `RULES`, `ALWAYS_INCLUDE`, `NOISE`, `EXTRA_NORMALIZERS`) in the configuration section at the top of the file.
 - Keep `logfilter.py`, `analyze.py` and `known_issues.py` single scripts (plus the systemd units in `systemd/`) unless asked otherwise. `analyze.py` also uses the standard library only (`urllib.request` for HTTP), keeps its settings and prompts in its configuration section, and writes analysis files atomically.
 
 ## Code conventions and invariants
@@ -95,19 +95,22 @@ Structure per host:
    - `entries read: <count>  (<prio_counts>)`
    - `dropped as noise: <count>`
    - `selected: <count> entries in <patterns_count> patterns (<rules_count> with rule matches, <new_count> new)`
+   - `note: <count> more selected entries left out (limit of <MAX_PATTERNS> patterns)` (only when patterns were left out; the `selected:` line counts only the patterns shown)
    - optional note if no saved patterns exist
 2. Blank line
 3. Patterns sorted by: rule matches first, then new patterns, then minimum priority (most severe first), then count (desc):
    - `[rule:<name>]... [[NEW]] <priority_name> <source> x<count>  <first_iso> -> <last_iso>`
    - `  pattern: <normalized_template>`
    - `  example: <sample_message>`
-   - `  top IPs: <ip xcount, ...> (<distinct_count> distinct)` (omitted if no IPs)
+   - `  top IPs: <ip xcount, ...> (<distinct_count> distinct)` (omitted if no IPs; `<distinct_count>+` once `MAX_PATTERN_IPS` addresses are counted)
 4. Footer:
    - `report size: <char_count> characters`
 
 The size counts the report text before the newline introducing the footer; it excludes the footer itself.
 
 Journal-derived text (`<source>`, `<normalized_template>`, `<sample_message>`) must never break a report line: `split_report` in `analyze.py` reads the file with universal newlines. `one_line()` and `clip()` in `logfilter.py` handle this: newlines in messages become ` | `, every Cc/Cf/Zl/Zp character except tab is written as a visible escape (`printable()`), template and example are cut at 400 characters and the source at `SOURCE_LIMIT` (512), with ` …` marking a cut. Only a bounded prefix is escaped, so large fields cost no extra memory; keep it that way. Render any new journal-derived report field through these helpers.
+
+`trim_patterns()` limits a report to `MAX_PATTERNS` patterns, which also bounds the number of analysis requests. Any program on a host can cause a flood, so the limit must never let one source push out the others (each source keeps its best pattern first), and `left_out` must count every selected entry that is not shown. It also runs while the journal is read, so memory stays bounded. Only patterns in the report are saved in `seen.json`. `add_entry()` keeps only the part of each text field that is shown.
 
 ## Analysis invariants
 

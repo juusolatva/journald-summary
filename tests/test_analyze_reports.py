@@ -71,7 +71,12 @@ class LogfilterContractTest(unittest.TestCase):
             rules, _ = logfilter.classify("app", msg, prio)
             fields = {"ident": "app", "msg": msg, "prio": prio, "ts": 1760000000000000}
             logfilter.add_entry(patterns, entry, fields, rules)
-        stats = {"patterns": patterns, "by_prio": Counter(p for _, p, _ in entries), "total": len(entries)}
+        stats = {
+            "patterns": patterns,
+            "by_prio": Counter(p for _, p, _ in entries),
+            "total": len(entries),
+            "left_out": 0,
+        }
         stats.update(noise=0, first_ts=1760000000000000, last_ts=1760000000000000)
         return logfilter.render_report("palvelin", "normal (after saved cursor)", stats, seen or {})
 
